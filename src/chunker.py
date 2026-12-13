@@ -11,13 +11,14 @@ def extract_cross_references(text: str) -> List[str]:
     return sorted(list(set(refs)))
 
 
-def _extract_effective_date_from_header(text: str, fallback: str = "2025-12-31") -> str:
+def _extract_effective_date_from_header(text: str, fallback: Optional[str] = "2025-12-31") -> Optional[str]:
     """
     Attempts to read the effective date from a Markdown document header.
     Accepts formats like:
       - Effective: 2025-12-31
       - Effective Date: 1 January 2026
       - Effective 1 March 2026
+      - **Effective:** 1 March 2026   (markdown emphasis is ignored)
     Returns an ISO date string 'YYYY-MM-DD', or *fallback* if none is found.
     """
     MONTH_MAP = {
@@ -31,6 +32,8 @@ def _extract_effective_date_from_header(text: str, fallback: str = "2025-12-31")
 
     # Only scan the first 30 lines (header region)
     header = "\n".join(text.split("\n")[:30]).lower()
+    # Strip markdown emphasis so "**Effective:** 1 March 2026" reads as plain text
+    header = re.sub(r"[*_`]+", "", header)
 
     # Pattern: YYYY-MM-DD
     iso = re.search(r'effective[^:]*:\s*(\d{4}-\d{2}-\d{2})', header)
@@ -101,6 +104,7 @@ def parse_policy_manual_chunks(text: str, source_doc: str = "policy-manual.md") 
                     "section": current_section,
                     "text": raw_body,
                     "effective_date": effective_date,   # ← dynamic, not hardcoded
+                    "doc_type": "base",
                     "source_doc": source_doc,
                     "cross_references": extract_cross_references(raw_body)
                 })
@@ -142,7 +146,14 @@ def parse_amendment_chunks(text: str, source_doc: str = "Amendment No. 2026-01.m
     - Derives an amendment slug from the filename so any Amendment No. YYYY-NN.md is handled.
     """
     # --- 1.1: read effective date & amendment id generically ---
-    effective_date = _extract_effective_date_from_header(text, fallback="2026-03-01")
+    # An amendment with no readable effective date is an error: guessing a date
+    # would silently apply (or hide) the wrong rules.
+    effective_date = _extract_effective_date_from_header(text, fallback=None)
+    if effective_date is None:
+        raise ValueError(
+            f"Amendment '{source_doc}' has no readable effective date in its header "
+            "(expected e.g. 'Effective: 1 March 2026')."
+        )
     amendment_slug = _extract_amendment_id_from_filename(source_doc)
     amendment_display = os.path.splitext(source_doc)[0]  # e.g. "Amendment No. 2026-01"
 
@@ -169,6 +180,7 @@ def parse_amendment_chunks(text: str, source_doc: str = "Amendment No. 2026-01.m
                     "section": current_section,
                     "text": raw_body,
                     "effective_date": effective_date,   # ← dynamic
+                    "doc_type": "amendment",
                     "source_doc": source_doc,
                     "cross_references": extract_cross_references(raw_body)
                 })
@@ -202,6 +214,8 @@ def load_and_parse_all_corpus(corpus_dir: str = "corpus") -> List[Dict[str, Any]
       parse_amendment_chunks().
     - All other .md files are parsed with parse_policy_manual_chunks().
     No code change is needed when new corpus documents or amendments are added.
+    Amendment edits are then applied to the base clauses (src/versions.py), so
+    each amended clause appears once per period, with valid_from / valid_to.
     """
     all_chunks: List[Dict[str, Any]] = []
 
@@ -221,4 +235,5 @@ def load_and_parse_all_corpus(corpus_dir: str = "corpus") -> List[Dict[str, Any]
         else:
             all_chunks.extend(parse_policy_manual_chunks(content, source_doc=filename))
 
-    return all_chunks
+    from src.versions import apply_amendments  # local import: versions imports this module
+    return apply_amendments(all_chunks)

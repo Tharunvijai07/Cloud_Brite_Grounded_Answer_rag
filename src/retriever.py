@@ -4,67 +4,39 @@ from collections import Counter
 from typing import List, Dict, Any, Optional
 import numpy as np
 
-MONTH_MAP = {
-    'january': '01', 'jan': '01',
-    'february': '02', 'feb': '02',
-    'march': '03', 'mar': '03',
-    'april': '04', 'apr': '04',
-    'may': '05',
-    'june': '06', 'jun': '06',
-    'july': '07', 'jul': '07',
-    'august': '08', 'aug': '08',
-    'september': '09', 'sep': '09', 'sept': '09',
-    'october': '10', 'oct': '10',
-    'november': '11', 'nov': '11',
-    'december': '12', 'dec': '12'
-}
+from src.dates import DateLike, as_date, extract_date_from_query, to_iso
+
+# Instruction prepended to queries (not clauses) for the dense model. bge-*-v1.5
+# models are trained with it for short-query-to-passage search. Chosen with
+# scripts/eval_retrieval.py; set to "" to disable.
+QUERY_PREFIX: str = ""
+
+# Common words that say nothing about the topic of a question. Used by
+# ClauseRetriever.content_overlap() to tell real topic matches from filler.
+STOPWORDS = frozenset("""
+a about after all also am an and any are as at be been before being between both
+but by can could did do does doing for from get got had has have having he her
+here his how i if in into is it its just me more most my no not now of on only
+or other our out over own same she should so some such than that the their them
+then there these they this those through to too under until up very was we were
+what when where which while who whom why will with would you your yours
+please tell explain know need want much many way ways rule rules policy
+""".split())
 
 
 def extract_claim_date(query: str) -> Optional[str]:
     """
-    Extracts the claim/event date from the query string if explicitly mentioned.
-    Returns ISO format date string 'YYYY-MM-DD' or None if no date is specified.
+    Extracts a claim date from the question as an ISO string 'YYYY-MM-DD',
+    or None. Only a full date or a month + year counts; a bare year such as
+    "$2024" or "in 2025" is ignored. Parsing lives in src.dates.
     """
-    query_lower = query.lower().strip()
-
-    # 1. ISO format: YYYY-MM-DD or YYYY-Month-DD
-    iso_match = re.search(r'\b(202[4-9])-(0[1-9]|1[0-2]|[a-z]+)-(0[1-9]|[12]\d|3[01])\b', query_lower)
-    if iso_match:
-        year, month_str, day = iso_match.group(1), iso_match.group(2), iso_match.group(3)
-        month = MONTH_MAP.get(month_str, month_str.zfill(2))
-        return f"{year}-{month}-{day.zfill(2)}"
-
-    # 2. DD Month YYYY or Month DD YYYY
-    dmY_match = re.search(r'\b(0?[1-9]|[12]\d|3[01])\s+([a-z]+)\s+(202[4-9])\b', query_lower)
-    if dmY_match:
-        day, month_str, year = dmY_match.group(1), dmY_match.group(2), dmY_match.group(3)
-        if month_str in MONTH_MAP:
-            return f"{year}-{MONTH_MAP[month_str]}-{day.zfill(2)}"
-
-    MdY_match = re.search(r'\b([a-z]+)\s+(0?[1-9]|[12]\d|3[01]),?\s+(202[4-9])\b', query_lower)
-    if MdY_match:
-        month_str, day, year = MdY_match.group(1), MdY_match.group(2), MdY_match.group(3)
-        if month_str in MONTH_MAP:
-            return f"{year}-{MONTH_MAP[month_str]}-{day.zfill(2)}"
-
-    # 3. Month YYYY
-    MY_match = re.search(r'\b([a-z]+)\s+(202[4-9])\b', query_lower)
-    if MY_match:
-        month_str, year = MY_match.group(1), MY_match.group(2)
-        if month_str in MONTH_MAP:
-            return f"{year}-{MONTH_MAP[month_str]}-01"
-
-    # 4. Explicit year match (e.g. 2025, 2024)
-    year_match = re.search(r'\b(202[45])\b', query_lower)
-    if year_match:
-        return f"{year_match.group(1)}-12-31"
-
-    return None
+    return to_iso(extract_date_from_query(query))
 
 
 def tokenize(text: str) -> List[str]:
-    """Tokenize text into lowercase alphanumeric words and clause codes."""
-    return re.findall(r'[§\w\.\-]+', text.lower())
+    """Lowercase words and clause codes; sentence punctuation is stripped."""
+    tokens = (t.strip(".-") for t in re.findall(r'[§\w\.\-]+', text.lower()))
+    return [t for t in tokens if t]
 
 
 class BM25Index:
@@ -133,7 +105,7 @@ class ClauseRetriever:
         self,
         chunks: List[Dict[str, Any]],
         embedding_model_name: str = "BAAI/bge-small-en-v1.5",
-        alpha: float = 0.7,          # 2.1 — tunable hybrid weight
+        alpha: float = 0.9,          # chosen with scripts/eval_retrieval.py
     ):
         self.chunks = chunks
         self.embedding_model_name = embedding_model_name
@@ -202,7 +174,7 @@ class ClauseRetriever:
 
     def _get_query_dense_embedding(self, query: str) -> np.ndarray:
         if self.use_dense_model and self.dense_model is not None:
-            emb = self.dense_model.encode([query], normalize_embeddings=True)[0]
+            emb = self.dense_model.encode([QUERY_PREFIX + query], normalize_embeddings=True)[0]
             return np.array(emb, dtype=np.float32)
         else:
             vec = np.zeros(len(self.term_list), dtype=np.float32)
@@ -231,14 +203,18 @@ class ClauseRetriever:
 
         Hybrid weight: combined = alpha × cosine + (1-alpha) × bm25_norm  (2.1)
         """
-        target_date = claim_date if claim_date is not None else extract_claim_date(query)
+        if not query.strip():
+            return []
+        target_date = as_date(claim_date) if claim_date is not None else extract_date_from_query(query)
 
         # 1. Cosine Similarity via dot product on normalised vectors
         q_dense = self._get_query_dense_embedding(query)
         cosine_similarities = np.dot(self.dense_embeddings, q_dense)
 
         # 2. BM25 Lexical Scores
-        q_tokens = tokenize(query)
+        # Stopwords are left out: matching "do", "i" or "the" says nothing
+        # about the topic, and favoured long generic clauses.
+        q_tokens = [t for t in tokenize(query) if t not in STOPWORDS]
         bm25_scores = self.bm25.get_scores(q_tokens)
         max_bm25 = float(np.max(bm25_scores)) if np.max(bm25_scores) > 0 else 1.0
         bm25_norm = bm25_scores / max_bm25
@@ -252,16 +228,10 @@ class ClauseRetriever:
         # 4. Filter by temporal validity and collect scored candidates
         scored_candidates = []
         for idx, chunk in enumerate(self.chunks):
-            effective_date = chunk.get("effective_date", "2025-12-31")
-
-            # Temporal filtering:
-            # - target_date < 2026-03-01: exclude post-amendment chunks
-            # - target_date >= 2026-03-01 or None: include all chunks
-            if (
-                target_date is not None
-                and target_date < "2026-03-01"
-                and effective_date >= "2026-03-01"
-            ):
+            # Temporal filtering: an amendment is excluded when the claim date
+            # is before its own effective date. With no date, everything is kept
+            # so pre- and post-amendment rules can both be shown.
+            if not self.is_in_force(chunk, target_date):
                 continue
 
             c_copy = dict(chunk)
@@ -272,3 +242,68 @@ class ClauseRetriever:
 
         scored_candidates.sort(key=lambda x: x["score"], reverse=True)
         return scored_candidates[:top_k]
+
+    # ------------------------------------------------------------------
+    # Helpers used by the verifier and the pipeline
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def is_in_force(chunk: Dict[str, Any], target_date: DateLike) -> bool:
+        """
+        True when target_date falls in [valid_from, valid_to). With no date
+        every version is in force, so both the old and amended text are shown.
+        """
+        target = as_date(target_date)
+        if target is None:
+            return True
+        valid_from = as_date(chunk.get("valid_from"))
+        valid_to = as_date(chunk.get("valid_to"))
+        if valid_from is None and valid_to is None and chunk.get("doc_type") == "amendment":
+            valid_from = as_date(chunk.get("effective_date"))  # chunks not run through versions.py
+        return (valid_from is None or target >= valid_from) and (valid_to is None or target < valid_to)
+
+    def get_by_ids(
+        self, clause_ids: List[str], claim_date: DateLike = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Every version of these clauses in force on claim_date, in the order
+        given. With a date that is one version per clause; without, all of them.
+        """
+        out = []
+        for cid in clause_ids:
+            out.extend(
+                dict(c) for c in self.chunks
+                if c["clause_id"] == cid and self.is_in_force(c, claim_date)
+            )
+        return out
+
+    def related_versions(
+        self, clause_ids: List[str], claim_date: DateLike = None
+    ) -> List[Dict[str, Any]]:
+        """
+        For clauses about to be sent to the LLM: their other in-force versions
+        (with no date, the amended text goes with the old text) and amendment
+        paragraphs that refer to them (e.g. a transitional provision).
+        """
+        wanted = set(clause_ids)
+        return [
+            dict(c) for c in self.chunks
+            if self.is_in_force(c, claim_date)
+            and (c["clause_id"] in wanted
+                 or (c.get("doc_type") == "amendment" and wanted & set(c.get("cross_references", []))))
+        ]
+
+    def embed(self, texts: List[str]) -> np.ndarray:
+        """Unit-length embeddings for texts (dense model or TF-IDF fallback)."""
+        return np.array([self._get_query_dense_embedding(t) for t in texts])
+
+    def content_overlap(self, query: str) -> int:
+        """
+        Counts the query's content words (not stopwords, not numbers) that
+        occur anywhere in the corpus. A question with none, such as
+        "How do I bake sourdough bread?", shares no topic with the manual.
+        """
+        return sum(
+            1 for t in set(tokenize(query))
+            if t not in STOPWORDS and not t.replace(".", "").isdigit() and t in self.bm25.idf
+        )

@@ -57,6 +57,9 @@ class LLMClient:
         self.model = model
         self.api_key = api_key
         self.api_base = api_base
+        # True when the last generate_answer() call returned the offline
+        # extract instead of a model's answer (no key, or the call failed)
+        self.last_used_fallback: bool = False
         self._init_defaults()
 
     # Gemini model fallback chain — tried in order when a model returns 503/404
@@ -114,7 +117,9 @@ class LLMClient:
         Falls back gracefully if API key is not configured or if all retries fail.
         """
         hosted_providers = ("groq", "gemini", "google", "openai", "chatgpt", "anthropic", "claude")
+        self.last_used_fallback = False
         if self.provider in hosted_providers and not self.api_key:
+            self.last_used_fallback = True
             return self._fallback_grounded_answer(prompt)
 
         try:
@@ -129,8 +134,10 @@ class LLMClient:
             elif self.provider in ("ollama", "local"):
                 return self._call_ollama(prompt, system_instruction)
             else:
+                self.last_used_fallback = True
                 return self._fallback_grounded_answer(prompt)
         except Exception as e:
+            self.last_used_fallback = True
             return self._fallback_grounded_answer(prompt, error_msg=str(e))
 
     # ------------------------------------------------------------------

@@ -69,3 +69,34 @@ REFUSAL_NO_CLAUSES = (
     "[REFUSAL: No Relevant Policy Found]\n\n"
     "No matching clauses found in the policy manual for this query."
 )
+
+# ---------------------------------------------------------------------------
+# Templates filled from corpus/known_issues.json by the verifier
+# ---------------------------------------------------------------------------
+
+REFUSAL_CONTRADICTION_TEMPLATE = "[REFUSAL: Policy Contradiction Detected]\n\n{detail}"
+
+REFUSAL_DANGLING_TEMPLATE = "[REFUSAL: Incomplete / Dangling Policy Reference]\n\n{detail}"
+
+# ---------------------------------------------------------------------------
+# Answer-level checks (generator)
+# ---------------------------------------------------------------------------
+
+REFUSAL_UNGROUNDED = (
+    "[REFUSAL: Answer Could Not Be Verified]\n\n"
+    "The generated answer contained figures that do not appear in the retrieved "
+    "policy clauses ({figures}), so it was withheld. Please consult the cited clauses directly."
+)
+
+ROUTE_UNGROUNDED = (
+    "Refer to Senior Policy Supervisor: the automated answer failed the grounding check."
+)
+
+FALLBACK_NOTICE = (
+    "[NO LANGUAGE MODEL AVAILABLE: the retrieved clauses are shown verbatim, "
+    "not interpreted. Check which rule applies before relying on it.]"
+)
+
+ROUTE_FALLBACK = (
+    "Unverified extract: a caseworker must read the cited clauses to make the determination."
+)

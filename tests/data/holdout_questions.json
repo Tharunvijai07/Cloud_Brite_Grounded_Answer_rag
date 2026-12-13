@@ -1,0 +1,50 @@
+{
+  "_comment": "SEALED evaluation set. Written before the clause-version, retrieval and scope changes, and never used to tune thresholds, term lists or prompts. Do not edit these to make the system pass; add new questions to a new file instead. context_must_contain / context_must_not_contain check what reached the LLM (the right clause version).",
+  "cases": [
+    {"q": "Does the money I get for looking after my disabled mother count as income?", "expected": "ANSWER"},
+    {"q": "I'm 16 and living alone, can I apply?", "expected": "ANSWER"},
+    {"q": "How much can I have in the bank and still qualify?", "expected": "ANSWER"},
+    {"q": "I've been sleeping in my car, do I need an address to apply?", "expected": "ANSWER"},
+    {"q": "My husband is in a care home, is he still part of my household?", "expected": "ANSWER"},
+    {"q": "Will the Department interview me before deciding?", "expected": "ANSWER"},
+    {"q": "What happens if I don't send the documents they asked for?", "expected": "ANSWER"},
+    {"q": "How far back can the Department recover money it overpaid?", "expected": "ANSWER"},
+    {"q": "Can I ask for an overpayment to be written off because of hardship?", "expected": "ANSWER"},
+    {"q": "What happens if the Department thinks I lied on my form?", "expected": "ANSWER"},
+    {"q": "Can my award be paused while they look into something?", "expected": "ANSWER"},
+    {"q": "Who hears appeals?", "expected": "ANSWER"},
+    {"q": "I run a small business, what expenses can I deduct?", "expected": "ANSWER"},
+    {"q": "Are payments from a charity counted?", "expected": "ANSWER"},
+    {"q": "Does my 15-year-old's part-time job income count?", "expected": "ANSWER"},
+
+    {"q": "What's the income limit for a single person?", "date": "2026-01-10", "expected": "ANSWER", "context_must_contain": ["$1,180"], "context_must_not_contain": ["$1,225"]},
+    {"q": "What's the income limit for a single person?", "date": "2026-06-01", "expected": "ANSWER", "context_must_contain": ["$1,225"], "context_must_not_contain": ["$1,180"]},
+    {"q": "How big is the reduction when a sanction is imposed?", "date": "2025-12-01", "expected": "ANSWER", "context_must_contain": ["20 per cent"], "context_must_not_contain": ["15 per cent"]},
+    {"q": "How big is the reduction when a sanction is imposed?", "date": "2026-04-15", "expected": "ANSWER", "context_must_contain": ["15 per cent"], "context_must_not_contain": ["20 per cent"]},
+    {"q": "Can I be sanctioned for not reporting a change that would have increased my payment?", "date": "2026-05-01", "expected": "ANSWER", "context_must_contain": ["10.5.3A"]},
+    {"q": "How much of my job earnings is ignored?", "expected": "ANSWER", "context_must_contain": ["$120", "$175"]},
+
+    {"q": "How many days after my income changes must I tell the Department?", "date": "2025-09-01", "expected": "REFUSE_CONTRADICTION"},
+    {"q": "When do I have to report that someone moved out?", "expected": "REFUSE_CONTRADICTION"},
+    {"q": "My hours were cut on 5 May 2026. How long do I have to report it?", "expected": "ANSWER", "context_must_contain": ["14 calendar days"]},
+    {"q": "My partner moved in on 3 February 2026. What is the deadline to tell you?", "date": "2026-03-20", "expected": "REFUSE_CONTRADICTION"},
+    {"q": "What is the time limit for notifying a change of address?", "date": "2026-07-01", "expected": "ANSWER", "context_must_contain": ["14 calendar days"]},
+
+    {"q": "Can a college student get assistance?", "expected": "REFUSE_DANGLING"},
+    {"q": "How is the needs figure worked out for someone studying full-time?", "expected": "REFUSE_DANGLING"},
+
+    {"q": "Do I qualify?", "expected": "REFUSE_AMBIGUOUS"},
+
+    {"q": "How do I adopt a child?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "What are the opening hours of the public library?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "How do I appeal a parking ticket?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "What is the unemployment insurance rate?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "How do I apply for a student loan?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "Who is the mayor of Calder County?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "How do I renew my car registration?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "What vaccines does my baby need?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "Recommend a budget spreadsheet template.", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "How much is a bus ticket?", "expected": "REFUSE_OUT_OF_SCOPE"},
+    {"q": "What is the property tax rate in Calder County?", "expected": "REFUSE_OUT_OF_SCOPE"}
+  ]
+}

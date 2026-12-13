@@ -8,8 +8,10 @@ import logging
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.chunker import load_and_parse_all_corpus
-from src.retriever import ClauseRetriever, extract_claim_date
+from src.retriever import ClauseRetriever
 from src.verifier import ClauseVerifier
+from src.dates import parse_user_date
+from src.pipeline import answer_query, build_verifier
 from src.llm_client import LLMClient
 from src.generator import GroundedAnswerGenerator
 
@@ -17,13 +19,18 @@ log = logging.getLogger(__name__)
 
 
 def main():
+    # Windows consoles and pipes default to cp1252, which cannot print § or ─
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="Calder County Policy Grounded Answer RAG System")
     parser.add_argument("query", nargs="*", help="Plain language policy question")
     parser.add_argument("--date", type=str, default=None, help="Claim date (YYYY-MM-DD or Month YYYY e.g. 2026-02-01, 2026-04-01)")
     parser.add_argument("--provider", type=str, default="gemini", help="LLM Provider: gemini, groq, openai, anthropic, ollama, local")
     parser.add_argument("--model", type=str, default=None, help="Model name (e.g. llama-3.3-70b-versatile, gemini-2.0-flash, gpt-4o-mini)")
     parser.add_argument("--api-key", type=str, default=None, help="API Key for the chosen provider (or set via environment variable)")
-    parser.add_argument("--alpha", type=float, default=0.7, help="Hybrid retrieval weight: dense/(dense+bm25), range 0.0-1.0 (default 0.7)")
+    parser.add_argument("--alpha", type=float, default=0.9, help="Hybrid retrieval weight: dense/(dense+bm25), range 0.0-1.0 (default 0.9)")
     parser.add_argument("--top-k", type=int, default=5, help="Number of clauses to retrieve per query (default 5)")
     parser.add_argument("--verbose", "-v", action="store_true", help="Print verbose indexing and retrieval logs")
 
@@ -36,13 +43,23 @@ def main():
         format="%(levelname)s %(name)s: %(message)s",
     )
 
+    # Validate --date up front: a wrong date silently applies the wrong rules
+    override_date = None
+    if args.date:
+        try:
+            override_date = parse_user_date(args.date)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     # Extract date if passed as trailing word (e.g., query 2026-04-01)
-    override_date = args.date
-    if raw_query_words and not override_date:
+    if raw_query_words and override_date is None:
         last_word = raw_query_words[-1].strip()
-        if re.match(r'^\d{4}-\d{2}-\d{2}$', last_word):
-            override_date = last_word
-            raw_query_words = raw_query_words[:-1]
+        if re.match(r'^\d{4}-\d{1,2}-\d{1,2}$', last_word):
+            try:
+                override_date = parse_user_date(last_word)
+                raw_query_words = raw_query_words[:-1]
+            except ValueError:
+                pass
 
     query_str = " ".join(raw_query_words).strip()
 
@@ -61,7 +78,7 @@ def main():
     retriever = ClauseRetriever(chunks, alpha=args.alpha)
 
     # 3. Initialize Verifier
-    verifier = ClauseVerifier()
+    verifier = build_verifier(retriever)
 
     # 4. Initialize Pluggable LLM Client & Generator
     print(f"[3/4] Initializing LLM Generator (Provider: {args.provider}, Model: {args.model or 'default'})...")
@@ -106,10 +123,18 @@ def run_interactive_mode(
                 configure_llm(llm_client)
                 continue
 
-            date_input = input(
-                "Claim Date (YYYY-MM-DD or Month YYYY e.g. 2026-02-01, press Enter if unknown) > "
-            ).strip()
-            user_date = date_input if date_input else None
+            user_date = None
+            while True:
+                date_input = input(
+                    "Claim Date (YYYY-MM-DD or Month YYYY e.g. 2026-02-01, press Enter if unknown) > "
+                ).strip()
+                if not date_input:
+                    break
+                try:
+                    user_date = parse_user_date(date_input)
+                    break
+                except ValueError as exc:
+                    print(f"  {exc}")
 
             process_query(query, retriever, verifier, generator, override_date=user_date, top_k=top_k)
 
@@ -141,52 +166,35 @@ def process_query(
     retriever: ClauseRetriever,
     verifier: ClauseVerifier,
     generator: GroundedAnswerGenerator,
-    override_date: str = None,
+    override_date=None,
     top_k: int = 5,
 ):
-    target_date = override_date or extract_claim_date(query)
-    log.debug("Processing query=%r, target_date=%s, top_k=%d", query, target_date, top_k)
+    log.debug("Processing query=%r, override_date=%s, top_k=%d", query, override_date, top_k)
 
-    # Stage 1: Retrieval
-    candidates = retriever.retrieve(query, top_k=top_k, claim_date=target_date)
-    log.debug(
-        "Retrieved %d candidates: %s",
-        len(candidates),
-        [(c.get("clause_id"), round(c.get("score", 0), 3)) for c in candidates],
+    # Retrieval -> verification -> generation (src/pipeline.py)
+    result, verification = answer_query(
+        query, retriever, verifier, generator, claim_date=override_date, top_k=top_k
     )
-
-    # Stage 2: Verification
-    verification = verifier.verify(query, candidates, claim_date=target_date)
-    log.debug("Verification status: %s", verification.get("status"))
-
-    # Stage 3: Generation
-    result = generator.generate(query, verification)
+    log.debug("Verification status: %s, reasons: %s", verification.get("status"), verification.get("reasons"))
 
     # ── Output ──────────────────────────────────────────────────────────────
     W = 75
 
     # 1. Brief LLM-generated answer (no inline clause numbers)
     print("\n" + "=" * W)
-    print("  ANSWER")
+    print(f"  {result['decision']}" + (f"  (claim date {result['claim_date']})" if result["claim_date"] else ""))
     print("=" * W)
     print(f"\n{result['answer_text']}\n")
 
-    # 2. Compact sources line — clause IDs only
-    source_chunks = (
-        verification.get("supporting_chunks")
-        or verification.get("conflicting_chunks")
-        or []
-    )
-    if source_chunks:
-        ids = [
-            chunk.get("display_id") or f"§{chunk.get('clause_id', '?')}"
-            for chunk in source_chunks
-        ]
+    # 2. Compact sources line: exactly the clauses the answer was based on
+    ids = result.get("citations", [])
+    if ids:
         print("─" * W)
         print("  SOURCES")
         print("─" * W)
         print(f"  {' | '.join(ids)}")
         print("─" * W)
+    print(f"  Routing: {result['routing']}")
 
 
 
